@@ -622,9 +622,9 @@ class OptimiseEnergySources:
         results = []
 
         initial_points = [
-            [self.chp_co2_power, self.geo_max_power, 0, 0, self.grid_max_power, 0, 0, 0],
-            [self.chp_co2_power, 0, self.gshp_max_power, 0, self.grid_max_power, 0, 0, 0],
-            [0.057, 0, 0.122, 0, 0.0319, 0, 0, 0],
+            [self.chp_co2_power, self.geo_max_power, 0, 0, 0, self.grid_max_power, 0, 0],
+            [self.chp_co2_power, 0, self.gshp_max_power, 0, 0, self.grid_max_power, 0, 0],
+            [0.057, 0, 0.122, 0, 0, 0.0319, 0, 0],
             [self.chp_co2_power, self.geo_max_power, 0, self.solar_max_power, 0, 0, 0, 0],
             [self.chp_co2_power, 0, self.gshp_max_power, self.solar_max_power, 0, 0, 0, 0],
             [self.chp_co2_power, 0, 0, self.solar_max_power, self.wasteheat_max_power, 0, 0, 0],
