@@ -79,3 +79,11 @@
  - The annealing found a GSHP + boiler hybrid by itself for the first time: GSHP 0.0673 MW (6,056 h, base load) + boiler 0.1243 MW (2,194 h, peaks), close to the best split from direct search (0.0725 + 0.1346).
   - It also kept CHP 0.0106 MW and solar 0.0949 MW, with grid reduced to 0.0590 MW. These add roughly £11k vs the target.
 - Interpretation: snapping fixed the unreachable-zeros problem; the heat side reached the hybrid. Constraint coupling remains on the light side: removing CHP and solar needs the grid to rise back to 0.0792 MW in the same move.
+
+
+### 18/11/2026
+
+### Experiment - Change the optimisation to 'repair' instead of 'penalise'
+- `repair()` sets the grid to (light peak - CHP and solar light capacity) and the boiler to (heat peak - other heat capacity), clipped to 0 and each upper bound. It uses `calculate_supplies()` so the repair and penalty check use identical code. 
+- Result: (without waste heat) €109,654.42, below the direct-search target of €109,682. It used 0.0687MW (33% of peak capacity, 313.3MWh over 6135h, 78% of the heat) + boiler 0.1385 MW (89MWh,2543), grid 0.0792 MW.
+- So the repair removed the light-side constraint coupling; switching off CHP and Solar now raises the grid in the same move. The optimiser finds the hybrid system of GSHP + boiler on its own. 

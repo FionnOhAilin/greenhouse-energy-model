@@ -9,7 +9,7 @@ light_demand = pd.read_json("light_demand.json")
 co2_demand = pd.read_json("co2_demand.json")
 climate_data = calculate_inputs()["climate"]
 
-optimiser = OptimiseEnergySources(heat_demand, light_demand, co2_demand, climate_data)
+optimiser = OptimiseEnergySources(heat_demand, light_demand, co2_demand, climate_data) # objective energy sources
 
 peak_heat = optimiser.max_heat        # 0.2071 MW, to full precision
 grid = optimiser.max_light            # lighting grid connection, same as the optimum

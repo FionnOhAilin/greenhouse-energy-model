@@ -467,9 +467,22 @@ class OptimiseEnergySources:
         """Set any capacity below its minimum installable size to exactly zero"""
         return np.where(x < self.min_sizes, 0.0, x)
 
+    def repair(self,x):
+        """Size the boiler and grid so the design exactly meets the heat and light peaks"""
+        x = np.array(x, dtype=float) #work on a copy so the optimisers own array is not changed
+        x[5] = 0.0 #set the grid to 0.0
+        x[6] = 0.0 #set the boiler to 0.0
+        heat_other, light_other, _ = self.calculate_supplies(x) 
+
+        x[5] = min(max(0.0, self.max_light - light_other), self.grid_max_power) 
+        x[6] = min(max(0.0,self.max_heat - heat_other), self.boiler_max_power)
+        return x
+    
+
     def objective(self, x):
         """Objective function for dual annealing. the objective is the lowest combination of costs for the technologies"""
         x = self.snap_to_zero(x)
+        x = self.repair(x)
         chp, geo, gshp, solar, waste, grid, boiler, co2 = x
 
         # Check if the current solution is already converged
@@ -669,7 +682,7 @@ class OptimiseEnergySources:
         if self.best_solution is not None and self.best_cost < best_result.fun:
             best_result.x = self.best_solution
             best_result.fun = self.best_cost
-        best_result.x = self.snap_to_zero(best_result.x)
+        best_result.x = self.repair(self.snap_to_zero(best_result.x))
 
         minima_df = pd.DataFrame(self.local_minima)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
