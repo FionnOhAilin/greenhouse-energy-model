@@ -110,4 +110,24 @@
 - cost_scale 10,000 (accepts ~€830k worse at the start), maxiter 10: €116,262.13, boiler alone (a starting point): still wandering when the run ended.
 - cost_scale 10,000, maxiter 50: €111,175.41. Heat design correct (GSHP 0.0716 + boiler 0.1355) but CO2 pump undersized at 27.19 kg/h: 152 kg/yr shortfall x €10/kg = €1,520, which is the whole gap. The search was still accepting ~€3k-worse designs at the end, so it could not fine-tune the pump.
 - Conclusion: for this problem, after repair, the greedy setting (initial_temp 500, unscaled) is both correct and much faster. An exploratory search finds the right structure but needs far more iterations to settle details. Keep cost_scale 1.0.
-- Side finding: the CO2 pump (still chosen by the optimiser, with a soft penalty) is the variable most sensitive to search settings. Supports repairing the pump as well.
+- Side finding: the CO2 pump (still chosen by the optimiser, with a soft penalty) is the variable most sensitive to search settings. Supports repairing the pump as well. 
+
+
+
+### 19/11/2026
+
+### Experiment 1. Add a 'patience' rule to the optimiser 
+
+- The idea is that if a new evaluation beats the run's best by more that 0.01%, count that as progress and reset a counter. Otherwise add to a counter. if the counter reaches 5 evaluations with no real progress, the run stops itself and converges. 
+
+
+Replace convergence check with per-run stopping rule
+
+- Optimise_dual_anealling.py: RunConverged exception; objective()
+  stops a run after 5 iterations without >0.01% improvement;
+  optimise() resets the rule per run, catches the signal and builds
+  an OptimizeResult; maxiter 200 as safety cap; old convergence_window
+  check and check_convergence() removed
+- No waste heat: 15/15 runs converged on their own; best EUR 109,654.42,
+  identical to fixed maxiter 50
+- changelog.md: entry

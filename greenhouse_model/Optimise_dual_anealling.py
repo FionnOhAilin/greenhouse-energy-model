@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from scipy.optimize import dual_annealing
+from scipy.optimize import dual_annealing, OptimizeResult
 from joblib import load
 from greenhouse_model import EnergyDemand
 from greenhouse_model import Cost
@@ -11,6 +11,11 @@ from greenhouse_model.dispatch import merit_order_dispatch
 from datetime import timedelta, datetime
 
 CO2_SHORTFALL_PENALTY = 10.0  # £ per kg of annual CO2 shortfall. TO BE TUNED
+
+class RunConverged(Exception):
+    """Raised inside objective() to stop a dual annealing run once it has stopped improving"""
+    pass
+
 
 class OptimiseEnergySources:
     """
@@ -112,9 +117,11 @@ class OptimiseEnergySources:
         self.current_minimum = float('inf')
         self.local_minima = []
         self.iteration_count = 0
-        self.convergence_window = 100  # Number of iterations to check for improvement
-        self.improvement_threshold = 0.0001  # 0.5% improvement threshold
-        self.converged = False
+        # Per-run stopping rule: a run stops when its best cost has not improved by more than
+        # improvement_tolerance (relative) for patience_iterations SciPy iterations
+        self.improvement_tolerance = 0.0001  # 0.01%, about €11 at €110k
+        self.patience_iterations = 5
+        self.in_run = False  # True only while dual_annealing is running
         self.cost_scale = 1.0  # SciPy sees cost / cost_scale; 1.0 = no scaling
         self.current_cost_breakdown = {}
 
@@ -486,9 +493,6 @@ class OptimiseEnergySources:
         x = self.repair(x)
         chp, geo, gshp, solar, waste, grid, boiler, co2 = x
 
-        # Check if the current solution is already converged
-        if self.converged:
-            return self.current_minimum / self.cost_scale
 
         cost = self._calculate_objective(x)  # This contains the original objective function logic
 
@@ -512,10 +516,21 @@ class OptimiseEnergySources:
                 'capacities': list(x)
             })
 
-            # Add this line to check for convergence after updating local_minima
-            self.check_convergence()
+            
 
         self.iteration_count += 1
+
+        # Per-run stopping rule
+        if self.in_run: #only applies this rule during a run
+            self.run_evaluations += 1 #counts the designs tried in this run so far
+            if cost < self.run_best_cost: #Checks if this design beats the runs best at all
+                if cost < self.run_best_cost * (1 - self.improvement_tolerance): #checks if this design beats it by more than 0.01%
+                    self.run_last_improvement = self.run_evaluations # real progress
+                self.run_best_cost = cost 
+                self.run_best_x = x.copy() 
+            if self.run_evaluations - self.run_last_improvement >= self.patience_evaluations: 
+                raise RunConverged    
+
         return cost / self.cost_scale 
 
     def _calculate_objective(self, x):
@@ -631,7 +646,10 @@ class OptimiseEnergySources:
         ]
 
         # Minimum installable size: below 2% of a technology's upper bound, treat it as not installed
-        self.min_sizes = 0.02 * np.array([upper for lower, upper in bounds])
+        self.min_sizes = 0.02 * np.array([upper for lower, upper in bounds]) 
+        #SciPy tries 2 x (number of variables) designs per iteration: so 16 here
+        self.patience_evaluations = self.patience_iterations * 2 * len(bounds) 
+
 
         results = []
 
@@ -675,6 +693,45 @@ class OptimiseEnergySources:
                 seed=42 + i,  # Random seed for reproducibility
             )
 
+
+        for i, x0 in enumerate(initial_points):
+            print(f"\nStarting optimisation run {i + 1} with initial CHP power: {x0[0]:.2f} MW")
+
+            # Reset the per-run stopping rule
+            self.run_evaluations = 0
+            self.run_last_improvement = 0
+            self.run_best_cost = float('inf')
+            self.run_best_x = None 
+            self.in_run = True 
+
+
+            try:
+                result = dual_annealing(
+                self.objective, 
+                bounds=bounds,
+                x0=x0,
+                initial_temp=500,
+                maxiter=200, # Safety cap only
+                visit=2.62,
+                accept=-5,
+                no_local_search=True,
+                seed=42 + i,        
+                )
+                result.message = "Hit maxiter cap"
+            except RunConverged:
+                result = OptimizeResult(
+                    x=self.run_best_x,
+                    fun=self.run_best_cost / self.cost_scale,
+                    nit=self.run_evaluations // (2 * len(bounds)),
+                    nfev=self.run_evaluations,
+                    success=True,
+                    message=f"Converged: no improvement > {self.improvement_tolerance:.2%} "
+                            f"for {self.patience_iterations} iterations",
+                )
+            self.in_run = False 
+
+            print(f"Run {i + 1}: {result.message} after {result.nfev} evaluations, "
+                  f"best €{result.fun * self.cost_scale:,.2f}")
             results.append(result)
 
         best_result = min(results, key=lambda r: r.fun)
@@ -695,8 +752,9 @@ class OptimiseEnergySources:
         evaluations_filename = f"optimisation_evaluations_{timestamp}.csv"
         iterations_df.to_csv(evaluations_filename, index=False)
 
-        if self.converged:
-            print("\nOptimisation stopped early due to convergence")
+        n_converged = sum(1 for r in results if str(r.message).startswith("Converged"))
+        print(f"\n{n_converged} of {len(results)} runs stopped on their own (converged); "
+              f"the rest hit the maxiter cap")
         print(f"\nLocal minima history saved to {filename}")
         print(f"Best solution found: £{self.best_cost:,.2f}")
 
