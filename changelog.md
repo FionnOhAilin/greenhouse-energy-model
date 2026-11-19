@@ -87,3 +87,27 @@
 - `repair()` sets the grid to (light peak - CHP and solar light capacity) and the boiler to (heat peak - other heat capacity), clipped to 0 and each upper bound. It uses `calculate_supplies()` so the repair and penalty check use identical code. 
 - Result: (without waste heat) €109,654.42, below the direct-search target of €109,682. It used 0.0687MW (33% of peak capacity, 313.3MWh over 6135h, 78% of the heat) + boiler 0.1385 MW (89MWh,2543), grid 0.0792 MW.
 - So the repair removed the light-side constraint coupling; switching off CHP and Solar now raises the grid in the same move. The optimiser finds the hybrid system of GSHP + boiler on its own. 
+
+###  Regression check: with waste heat, after repair
+- Optimiser run directly (all sources), visit 2.62, maxiter 50, snapping + repair: €101,167.92, waste heat alone (0.2227 MW steam, 402.1 MWh over 6,135 h), grid 0.0792 MW, CO2 pump 30.2274 kg/h. Identical to before the repair: pass.
+- Run time: 2 min 10 s for 12,015 evaluations (~11 ms per evaluation).
+
+###  Seed robustness (no waste heat)
+- seed = 42 + i: €109,654.42, GSHP 0.0687 + boiler 0.1385 MW.
+- seed = 100 + i: €109,654.31, GSHP 0.0679 + boiler 0.1392 MW (GSHP 311.3 MWh over 6,135 h, boiler 90.8 MWh over 2,579 h).
+- Cost differs by €0.11; GSHP size by <1 kW. Same design, consistent with the flat bottom of the cost curve. Result does not depend on the random seed.
+
+###  Iteration sweep (no waste heat, seed 42 + i)
+- maxiter 10 (161 evaluations per run): €109,657.50, GSHP 0.0697 + boiler 0.1375 MW.
+- maxiter 50 (801 per run): €109,654.42, GSHP 0.0687 + boiler 0.1385 MW.
+- Difference €3.08 (0.003%): the repaired search reaches the answer within 10 iterations. Use maxiter 10 for screening experiments; confirm at 50.
+
+
+### 12. Cost scaling (no waste heat, seed 42 + i)
+- Added `cost_scale`: SciPy sees cost / cost_scale (changes acceptance only, not jump size). Default 1.0.
+- At initial_temp 500 and unscaled costs (~€110k), the search rejects any design more than ~€83 worse: effectively greedy.
+- cost_scale 1 (greedy), maxiter 10: €109,657.50, GSHP 0.0697 + boiler 0.1375, CO2 pump 30.23 kg/h.
+- cost_scale 10,000 (accepts ~€830k worse at the start), maxiter 10: €116,262.13, boiler alone (a starting point): still wandering when the run ended.
+- cost_scale 10,000, maxiter 50: €111,175.41. Heat design correct (GSHP 0.0716 + boiler 0.1355) but CO2 pump undersized at 27.19 kg/h: 152 kg/yr shortfall x €10/kg = €1,520, which is the whole gap. The search was still accepting ~€3k-worse designs at the end, so it could not fine-tune the pump.
+- Conclusion: for this problem, after repair, the greedy setting (initial_temp 500, unscaled) is both correct and much faster. An exploratory search finds the right structure but needs far more iterations to settle details. Keep cost_scale 1.0.
+- Side finding: the CO2 pump (still chosen by the optimiser, with a soft penalty) is the variable most sensitive to search settings. Supports repairing the pump as well.

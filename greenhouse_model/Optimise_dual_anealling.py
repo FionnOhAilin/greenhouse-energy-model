@@ -115,6 +115,7 @@ class OptimiseEnergySources:
         self.convergence_window = 100  # Number of iterations to check for improvement
         self.improvement_threshold = 0.0001  # 0.5% improvement threshold
         self.converged = False
+        self.cost_scale = 1.0  # SciPy sees cost / cost_scale; 1.0 = no scaling
         self.current_cost_breakdown = {}
 
         self.best_cost_components = {
@@ -487,7 +488,7 @@ class OptimiseEnergySources:
 
         # Check if the current solution is already converged
         if self.converged:
-            return self.current_minimum
+            return self.current_minimum / self.cost_scale
 
         cost = self._calculate_objective(x)  # This contains the original objective function logic
 
@@ -515,7 +516,7 @@ class OptimiseEnergySources:
             self.check_convergence()
 
         self.iteration_count += 1
-        return cost
+        return cost / self.cost_scale 
 
     def _calculate_objective(self, x):
         """Objective function with cost breakdown tracking"""
@@ -677,6 +678,7 @@ class OptimiseEnergySources:
             results.append(result)
 
         best_result = min(results, key=lambda r: r.fun)
+        best_result.fun = best_result.fun * self.cost_scale  # back to euro
 
         # Override the result with our best found solution
         if self.best_solution is not None and self.best_cost < best_result.fun:
