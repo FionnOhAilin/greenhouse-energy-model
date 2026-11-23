@@ -484,6 +484,10 @@ class OptimiseEnergySources:
 
         x[5] = min(max(0.0, self.max_light - light_other), self.grid_max_power) 
         x[6] = min(max(0.0,self.max_heat - heat_other), self.boiler_max_power)
+
+        exhaust = self.calculate_exhaust_co2(x)
+        co2_gap = self.co2_effective_demand - np.minimum(exhaust, self.co2_effective_demand) 
+        x[7] = min(co2_gap.max(), self.co2_max_power)
         return x
     
 

@@ -116,7 +116,7 @@
 
 ### 19/11/2026
 
-### Experiment 1. Add a 'patience' rule to the optimiser 
+### Experiment 1. Add a 'patience' stopping rule to the optimiser 
 
 - The idea is that if a new evaluation beats the run's best by more that 0.01%, count that as progress and reset a counter. Otherwise add to a counter. if the counter reaches 5 evaluations with no real progress, the run stops itself and converges. 
 
@@ -131,3 +131,9 @@ Replace convergence check with per-run stopping rule
 - No waste heat: 15/15 runs converged on their own; best EUR 109,654.42,
   identical to fixed maxiter 50
 - changelog.md: entry
+
+
+
+### 23/11/26
+### Added: 
+- Repair in `repair()` for the CO2 pump that works exactly like the heat and light methods. This meant the optimiser no longer hits the grid penalty 
