@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from scipy.optimize import dual_annealing
+from scipy.optimize import dual_annealing, OptimizeResult
 from joblib import load
 from greenhouse_model import EnergyDemand
 from greenhouse_model import Cost
@@ -11,6 +11,11 @@ from greenhouse_model.dispatch import merit_order_dispatch
 from datetime import timedelta, datetime
 
 CO2_SHORTFALL_PENALTY = 10.0  # £ per kg of annual CO2 shortfall. TO BE TUNED
+
+class RunConverged(Exception):
+    """Raised inside objective() to stop a dual annealing run once it has stopped improving"""
+    pass
+
 
 class OptimiseEnergySources:
     """
@@ -112,9 +117,12 @@ class OptimiseEnergySources:
         self.current_minimum = float('inf')
         self.local_minima = []
         self.iteration_count = 0
-        self.convergence_window = 100  # Number of iterations to check for improvement
-        self.improvement_threshold = 0.0001  # 0.5% improvement threshold
-        self.converged = False
+        # Per-run stopping rule: a run stops when its best cost has not improved by more than
+        # improvement_tolerance (relative) for patience_iterations SciPy iterations
+        self.improvement_tolerance = 0.0001  # 0.01%, about €11 at €110k
+        self.patience_iterations = 5
+        self.in_run = False  # True only while dual_annealing is running
+        self.cost_scale = 1.0  # SciPy sees cost / cost_scale; 1.0 = no scaling
         self.current_cost_breakdown = {}
 
         self.best_cost_components = {
@@ -190,7 +198,23 @@ class OptimiseEnergySources:
             "Boiler": boiler_heat,
             "Unmet": unmet,
         }
-    
+
+
+    def report_heat_dispatch(self, x):
+        """Print annual heat and running hours per source for design x, and check the hourly heat balance"""
+        dispatch = self.calculate_heat_dispatch(x)
+        print("\nHeat Dispatch:")
+        for source, hourly in dispatch.items():
+            print(f"  {source}: {hourly.sum():,.1f} MWh over {(hourly > 1e-9).sum()} h")
+
+        delivered_sources = ["CHP", "Geothermal", "GSHP", "Waste Heat", "Boiler"]
+        supplied = sum(dispatch[source] for source in delivered_sources)
+        balance_error = np.abs(supplied + dispatch["Unmet"] - self.heat_hourly_demand).max()
+        print(f"Annual heat demand: {self.heat_hourly_demand.sum():,.1f} MWh")
+        print(f"Largest hourly balance error: {balance_error:.2e} MW")
+        if balance_error > 1e-6:
+            print("WARNING: heat dispatch does not balance")
+
     def calculate_supplies(self, x):
         """Calculate supply of heat, light, and CO2 from given capacities"""
         chp, geo, gshp, solar, waste, grid, boiler, co2 = x
@@ -447,13 +471,32 @@ class OptimiseEnergySources:
 
         return False
 
+    def snap_to_zero(self, x):
+        """Set any capacity below its minimum installable size to exactly zero"""
+        return np.where(x < self.min_sizes, 0.0, x)
+
+    def repair(self,x):
+        """Size the boiler and grid so the design exactly meets the heat and light peaks"""
+        x = np.array(x, dtype=float) #work on a copy so the optimisers own array is not changed
+        x[5] = 0.0 #set the grid to 0.0
+        x[6] = 0.0 #set the boiler to 0.0
+        heat_other, light_other, _ = self.calculate_supplies(x) 
+
+        x[5] = min(max(0.0, self.max_light - light_other), self.grid_max_power) 
+        x[6] = min(max(0.0,self.max_heat - heat_other), self.boiler_max_power)
+
+        exhaust = self.calculate_exhaust_co2(x)
+        co2_gap = self.co2_effective_demand - np.minimum(exhaust, self.co2_effective_demand) 
+        x[7] = min(co2_gap.max(), self.co2_max_power)
+        return x
+    
+
     def objective(self, x):
         """Objective function for dual annealing. the objective is the lowest combination of costs for the technologies"""
+        x = self.snap_to_zero(x)
+        x = self.repair(x)
         chp, geo, gshp, solar, waste, grid, boiler, co2 = x
 
-        # Check if the current solution is already converged
-        if self.converged:
-            return self.current_minimum
 
         cost = self._calculate_objective(x)  # This contains the original objective function logic
 
@@ -477,11 +520,22 @@ class OptimiseEnergySources:
                 'capacities': list(x)
             })
 
-            # Add this line to check for convergence after updating local_minima
-            self.check_convergence()
+            
 
         self.iteration_count += 1
-        return cost
+
+        # Per-run stopping rule
+        if self.in_run: #only applies this rule during a run
+            self.run_evaluations += 1 #counts the designs tried in this run so far
+            if cost < self.run_best_cost: #Checks if this design beats the runs best at all
+                if cost < self.run_best_cost * (1 - self.improvement_tolerance): #checks if this design beats it by more than 0.01%
+                    self.run_last_improvement = self.run_evaluations # real progress
+                self.run_best_cost = cost 
+                self.run_best_x = x.copy() 
+            if self.run_evaluations - self.run_last_improvement >= self.patience_evaluations: 
+                raise RunConverged    
+
+        return cost / self.cost_scale 
 
     def _calculate_objective(self, x):
         """Objective function with cost breakdown tracking"""
@@ -595,12 +649,18 @@ class OptimiseEnergySources:
             (0, self.co2_max_power)
         ]
 
+        # Minimum installable size: below 2% of a technology's upper bound, treat it as not installed
+        self.min_sizes = 0.02 * np.array([upper for lower, upper in bounds]) 
+        #SciPy tries 2 x (number of variables) designs per iteration: so 16 here
+        self.patience_evaluations = self.patience_iterations * 2 * len(bounds) 
+
+
         results = []
 
         initial_points = [
-            [self.chp_co2_power, self.geo_max_power, 0, 0, self.grid_max_power, 0, 0, 0],
-            [self.chp_co2_power, 0, self.gshp_max_power, 0, self.grid_max_power, 0, 0, 0],
-            [0.057, 0, 0.122, 0, 0.0319, 0, 0, 0],
+            [self.chp_co2_power, self.geo_max_power, 0, 0, 0, self.grid_max_power, 0, 0],
+            [self.chp_co2_power, 0, self.gshp_max_power, 0, 0, self.grid_max_power, 0, 0],
+            [0.057, 0, 0.122, 0, 0, 0.0319, 0, 0],
             [self.chp_co2_power, self.geo_max_power, 0, self.solar_max_power, 0, 0, 0, 0],
             [self.chp_co2_power, 0, self.gshp_max_power, self.solar_max_power, 0, 0, 0, 0],
             [self.chp_co2_power, 0, 0, self.solar_max_power, self.wasteheat_max_power, 0, 0, 0],
@@ -626,8 +686,8 @@ class OptimiseEnergySources:
                 bounds=bounds,  # Search space limit for each variable
                 x0=x0,  # Starting point in the search space
                 initial_temp=500,  # High initial temperature for exploration, 5230 is the default, 1310.121
-                maxiter=10,  # Max number of global iterations, 1000 is the default, 132
-                visit=1.01,
+                maxiter=50,  # Max number of global iterations, 1000 is the default, 132
+                visit=2.62, # Changed from 1.01 to the default value of
                 # Controls the relative weighting of the global (Cauchy) and local (Gaussian) search components,
                 # range is 1 to 3, 2.62 is the default
                 accept=-5,
@@ -637,14 +697,55 @@ class OptimiseEnergySources:
                 seed=42 + i,  # Random seed for reproducibility
             )
 
+
+        for i, x0 in enumerate(initial_points):
+            print(f"\nStarting optimisation run {i + 1} with initial CHP power: {x0[0]:.2f} MW")
+
+            # Reset the per-run stopping rule
+            self.run_evaluations = 0
+            self.run_last_improvement = 0
+            self.run_best_cost = float('inf')
+            self.run_best_x = None 
+            self.in_run = True 
+
+
+            try:
+                result = dual_annealing(
+                self.objective, 
+                bounds=bounds,
+                x0=x0,
+                initial_temp=500,
+                maxiter=200, # Safety cap only
+                visit=2.62,
+                accept=-5,
+                no_local_search=True,
+                seed=42 + i,        
+                )
+                result.message = "Hit maxiter cap"
+            except RunConverged:
+                result = OptimizeResult(
+                    x=self.run_best_x,
+                    fun=self.run_best_cost / self.cost_scale,
+                    nit=self.run_evaluations // (2 * len(bounds)),
+                    nfev=self.run_evaluations,
+                    success=True,
+                    message=f"Converged: no improvement > {self.improvement_tolerance:.2%} "
+                            f"for {self.patience_iterations} iterations",
+                )
+            self.in_run = False 
+
+            print(f"Run {i + 1}: {result.message} after {result.nfev} evaluations, "
+                  f"best €{result.fun * self.cost_scale:,.2f}")
             results.append(result)
 
         best_result = min(results, key=lambda r: r.fun)
+        best_result.fun = best_result.fun * self.cost_scale  # back to euro
 
         # Override the result with our best found solution
         if self.best_solution is not None and self.best_cost < best_result.fun:
             best_result.x = self.best_solution
             best_result.fun = self.best_cost
+        best_result.x = self.repair(self.snap_to_zero(best_result.x))
 
         minima_df = pd.DataFrame(self.local_minima)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -655,8 +756,9 @@ class OptimiseEnergySources:
         evaluations_filename = f"optimisation_evaluations_{timestamp}.csv"
         iterations_df.to_csv(evaluations_filename, index=False)
 
-        if self.converged:
-            print("\nOptimisation stopped early due to convergence")
+        n_converged = sum(1 for r in results if str(r.message).startswith("Converged"))
+        print(f"\n{n_converged} of {len(results)} runs stopped on their own (converged); "
+              f"the rest hit the maxiter cap")
         print(f"\nLocal minima history saved to {filename}")
         print(f"Best solution found: £{self.best_cost:,.2f}")
 
@@ -727,6 +829,9 @@ def main():
         print(f"Daylight demand: {optimiser.co2_effective_demand.sum():,.0f} kg")
         print(f"Daylight shortfall: {co2_short.sum():,.0f} kg")
         print(f"Daylight hours with shortfall: {(co2_short > 1e-6).sum()}")
+
+        # Heat dispatch summary for the best design, and an hourly energy balance check
+        optimiser.report_heat_dispatch(result.x)
 
         # Print optimisation statistics
         print("\nOptimisation Statistics:")
